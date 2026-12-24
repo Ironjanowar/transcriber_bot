@@ -10,6 +10,8 @@ defmodule TranscriptorBot.Bot do
 
   require Logger
 
+  alias ExGram.Model.{Message, Update}
+
   command("start", description: "Iniciar el bot")
   command("help", description: "Mostrar ayuda contextual")
   command("status", description: "Ver estado del grupo y la cola")
@@ -28,6 +30,15 @@ defmodule TranscriptorBot.Bot do
   def handle({:text, _text, message}, context), do: dispatch(message, context)
 
   def handle({:message, message}, context), do: dispatch(message, context)
+
+  def handle({:update, %Update{guest_message: %Message{}} = update}, context) do
+    _ = TranscriptorBot.Router.handle(update, deps())
+    context
+  rescue
+    error ->
+      Logger.error("Router failed for guest update #{update.update_id}: #{inspect(error)}")
+      context
+  end
 
   def handle(_update, context), do: context
 

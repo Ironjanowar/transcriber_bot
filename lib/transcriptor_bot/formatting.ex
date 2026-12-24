@@ -10,8 +10,11 @@ defmodule TranscriptorBot.Formatting do
   @quote_open "<blockquote expandable>"
   @quote_close "</blockquote>"
   @content_limit 4_000
+  @guest_notice "Transcripción incompleta: el texto es demasiado largo para mostrarse completo."
+  @guest_separator "\n\n"
 
   @type render_result :: :empty | {:ok, [String.t()]}
+  @type guest_render_result :: :empty | {:ok, String.t()}
 
   @spec render(String.t() | nil) :: render_result()
   def render(nil), do: :empty
@@ -29,6 +32,36 @@ defmodule TranscriptorBot.Formatting do
          parts
          |> Enum.with_index(1)
          |> Enum.map(fn {content, index} -> wrap(content, index, total) end)}
+    end
+  end
+
+  @doc """
+  Renders a guest transcript as one editable Telegram HTML message.
+
+  If the escaped transcript does not fit in a single message, it is safely
+  truncated without splitting graphemes or HTML entities and followed by an
+  explicit Spanish incomplete-transcript notice.
+  """
+  @spec render_guest(String.t() | nil) :: guest_render_result()
+  def render_guest(nil), do: :empty
+
+  def render_guest(text) when is_binary(text) do
+    case String.trim(text) do
+      "" ->
+        :empty
+
+      trimmed ->
+        escaped = escape(trimmed)
+        wrapper_size = byte_size(@quote_open) + byte_size(@quote_close)
+
+        if byte_size(escaped) + wrapper_size <= @telegram_limit do
+          {:ok, @quote_open <> escaped <> @quote_close}
+        else
+          suffix = @guest_separator <> @guest_notice
+          budget = @telegram_limit - wrapper_size - byte_size(suffix)
+          truncated = escape_truncated(trimmed, max(budget, 0))
+          {:ok, @quote_open <> truncated <> suffix <> @quote_close}
+        end
     end
   end
 
@@ -154,6 +187,24 @@ defmodule TranscriptorBot.Formatting do
   end
 
   defp escaped_size(text), do: text |> escape() |> byte_size()
+
+  defp escape_truncated(text, budget) do
+    {chunks, _used} =
+      text
+      |> String.graphemes()
+      |> Enum.reduce_while({[], 0}, fn grapheme, {acc, used} ->
+        escaped = escape(grapheme)
+        size = byte_size(escaped)
+
+        if used + size <= budget do
+          {:cont, {[escaped | acc], used + size}}
+        else
+          {:halt, {acc, used}}
+        end
+      end)
+
+    chunks |> Enum.reverse() |> IO.iodata_to_binary()
+  end
 
   @doc "Escapes the characters Telegram HTML mode treats specially."
   @spec escape(String.t()) :: String.t()

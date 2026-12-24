@@ -14,6 +14,40 @@ Implementación inicial en desarrollo. Antes de desplegar, lee esta sección y
 `deploy/README.md`; los assets de despliegue se validan con
 `./deploy/check-assets.sh`.
 
+## Modo invitado (Guest Mode)
+
+El bot admite el modo invitado de Telegram: un administrador o el propietario
+pueden mencionar al bot respondiendo a una nota de voz, un audio o un documento
+de audio para obtener la transcripción sin que el bot sea miembro del grupo.
+Solo el propietario inmutable y los administradores actuales del bot pueden usar
+esta vía; se identifica al llamante real por el remitente (`from`) del mensaje de
+invocación (`guest_message`), y se rechazan remitentes ausentes, bots y mensajes
+con `sender_chat` (administradores anónimos o identidades de chat). No se usan
+`guest_bot_caller_user` (metadatos de mensajes salientes del bot invitado) ni el
+remitente del audio referenciado para conceder privilegios. Las consultas de
+otros usuarios se ignoran silenciosamente y sin mensajes ni reacciones. La
+autorización del grupo invitado no es necesaria. El bot responde primero con el
+mensaje provisional «Transcribiendo…» y lo edita al terminar o fallar; la cola
+global, los reintentos, los límites y la persistencia son los mismos que para el
+resto de audios. Los textos demasiado largos se truncan de forma segura en un
+solo mensaje con un aviso explícito en español. Una edición idéntica que Telegram
+rechaza con «message is not modified» se trata como éxito idempotente. Si falla
+el alta en la cola después de crear el provisional, se edita ese mensaje con un
+aviso breve en español. La respuesta de Telegram y el alta en SQLite no son
+atómicas: un cierre abrupto (por ejemplo `SIGKILL`) entre ambas puede dejar un
+provisional «Transcribiendo…» huérfano; esta versión no implementa recuperación
+distribuida de esa ventana.
+
+Para habilitar el modo invitado en BotFather:
+
+1. Abre BotFather y escribe `/mybots`; selecciona el bot.
+2. Entra en los ajustes del bot y activa **Guest Mode** (Modo invitado).
+3. No es necesario añadir el bot al grupo para atender una mención invitada.
+
+Queda pendiente validar con un cliente real de Telegram la descarga del media
+invitado y la edición del mensaje inline; hasta realizar esa prueba no se debe
+afirmar que el flujo de Guest Mode esté verificado de extremo a extremo.
+
 ## Requisitos del host
 
 - Linux con `systemd` y una cuenta `cuwano` con `systemd --user`.
@@ -215,6 +249,9 @@ Prueba final real:
 3. Observa `journalctl --user -u transcriber-bot.service -f`.
 4. Comprueba que llega la transcripción y que no quedan audios temporales en
    `~/.local/share/transcriber_bot/work`.
+5. Prueba pendiente de Guest Mode: menciona al bot respondiendo a un audio en un
+   grupo sin añadirlo y comprueba la descarga real del media y la edición del
+   mensaje provisional en el cliente; esta validación aún no se ha realizado.
 
 ## Operación
 

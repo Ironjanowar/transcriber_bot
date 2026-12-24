@@ -26,6 +26,8 @@ defmodule TranscriptorBot.Store do
       :file_name,
       :requested_by,
       :duration_ms,
+      :guest_query_id,
+      :inline_message_id,
       :delivered_parts,
       :status,
       :attempts,
@@ -81,6 +83,10 @@ defmodule TranscriptorBot.Store do
 
   @spec get_job(GenServer.server(), integer()) :: job() | nil
   def get_job(store, id), do: GenServer.call(store, {:get_job, id})
+
+  @spec find_guest_job(GenServer.server(), String.t()) :: job() | nil
+  def find_guest_job(store, guest_query_id),
+    do: GenServer.call(store, {:find_guest_job, guest_query_id})
 
   @spec mark_part_delivered(GenServer.server(), integer(), non_neg_integer()) :: :ok
   def mark_part_delivered(store, id, count),
@@ -164,13 +170,17 @@ defmodule TranscriptorBot.Store do
 
   @impl true
   def handle_call({:enqueue, attrs}, _from, state) do
-    case get_job_by_update_id(state.conn, attrs[:update_id]) do
+    case find_duplicate(state.conn, attrs) do
       %Job{} = existing ->
         {:reply, {:ok, existing}, state}
 
       nil ->
         enqueue_new(attrs, state)
     end
+  end
+
+  def handle_call({:find_guest_job, guest_query_id}, _from, state) do
+    {:reply, get_job_by_guest_query_id(state.conn, guest_query_id), state}
   end
 
   def handle_call(:pending_count, _from, state) do
@@ -412,6 +422,7 @@ defmodule TranscriptorBot.Store do
       {:reply, {:error, :queue_full}, state}
     else
       now = now()
+      guest_query_id = normalize_guest_query(attrs[:guest_query_id])
 
       params = [
         attrs[:update_id],
@@ -424,6 +435,8 @@ defmodule TranscriptorBot.Store do
         attrs[:file_name],
         attrs[:requested_by],
         attrs[:duration_ms],
+        guest_query_id,
+        attrs[:inline_message_id],
         now
       ]
 
@@ -432,8 +445,9 @@ defmodule TranscriptorBot.Store do
         """
         INSERT INTO jobs
           (update_id, chat_id, message_id, file_id, file_unique_id, kind, mime_type,
-           file_name, requested_by, duration_ms, status, attempts, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?)
+           file_name, requested_by, duration_ms, guest_query_id, inline_message_id,
+           status, attempts, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?)
         """,
         params
       )
@@ -469,58 +483,94 @@ defmodule TranscriptorBot.Store do
   end
 
   defp migrate!(conn) do
-    statements = [
-      """
-      CREATE TABLE IF NOT EXISTS jobs (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        update_id INTEGER,
-        chat_id INTEGER NOT NULL,
-        message_id INTEGER NOT NULL,
-        file_id TEXT NOT NULL,
-        file_unique_id TEXT,
-        kind TEXT NOT NULL,
-        mime_type TEXT,
-        file_name TEXT,
-        requested_by INTEGER NOT NULL,
-        duration_ms INTEGER,
-        delivered_parts INTEGER NOT NULL DEFAULT 0,
-        status TEXT NOT NULL,
-        attempts INTEGER NOT NULL DEFAULT 0,
-        next_attempt_at INTEGER,
-        created_at INTEGER NOT NULL,
-        started_at INTEGER,
-        finished_at INTEGER,
-        error TEXT
-      )
-      """,
-      "CREATE INDEX IF NOT EXISTS jobs_status_idx ON jobs (status, id)",
-      "CREATE INDEX IF NOT EXISTS jobs_next_attempt_idx ON jobs (status, next_attempt_at)",
-      "CREATE UNIQUE INDEX IF NOT EXISTS jobs_update_id_idx ON jobs (update_id)",
-      """
-      CREATE TABLE IF NOT EXISTS admins (
-        user_id INTEGER PRIMARY KEY,
-        is_owner INTEGER NOT NULL DEFAULT 0,
-        created_at INTEGER NOT NULL
-      )
-      """,
-      "CREATE UNIQUE INDEX IF NOT EXISTS admins_single_owner_idx ON admins (is_owner) WHERE is_owner = 1",
-      """
-      CREATE TABLE IF NOT EXISTS metadata (
-        key TEXT PRIMARY KEY,
-        value TEXT NOT NULL
-      )
-      """,
-      """
-      CREATE TABLE IF NOT EXISTS chats (
-        chat_id INTEGER PRIMARY KEY,
-        allowed INTEGER NOT NULL DEFAULT 0,
-        enabled INTEGER NOT NULL DEFAULT 0,
-        updated_at INTEGER NOT NULL
-      )
-      """
-    ]
+    exec!(conn, "BEGIN IMMEDIATE", [])
 
-    Enum.each(statements, &exec!(conn, &1, []))
+    try do
+      statements = [
+        """
+        CREATE TABLE IF NOT EXISTS jobs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          update_id INTEGER,
+          chat_id INTEGER NOT NULL,
+          message_id INTEGER NOT NULL,
+          file_id TEXT NOT NULL,
+          file_unique_id TEXT,
+          kind TEXT NOT NULL,
+          mime_type TEXT,
+          file_name TEXT,
+          requested_by INTEGER NOT NULL,
+          duration_ms INTEGER,
+          guest_query_id TEXT,
+          inline_message_id TEXT,
+          delivered_parts INTEGER NOT NULL DEFAULT 0,
+          status TEXT NOT NULL,
+          attempts INTEGER NOT NULL DEFAULT 0,
+          next_attempt_at INTEGER,
+          created_at INTEGER NOT NULL,
+          started_at INTEGER,
+          finished_at INTEGER,
+          error TEXT
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS admins (
+          user_id INTEGER PRIMARY KEY,
+          is_owner INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL
+        )
+        """,
+        "CREATE UNIQUE INDEX IF NOT EXISTS admins_single_owner_idx ON admins (is_owner) WHERE is_owner = 1",
+        """
+        CREATE TABLE IF NOT EXISTS metadata (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS chats (
+          chat_id INTEGER PRIMARY KEY,
+          allowed INTEGER NOT NULL DEFAULT 0,
+          enabled INTEGER NOT NULL DEFAULT 0,
+          updated_at INTEGER NOT NULL
+        )
+        """
+      ]
+
+      Enum.each(statements, &exec!(conn, &1, []))
+      ensure_job_columns(conn)
+
+      indexes = [
+        "CREATE INDEX IF NOT EXISTS jobs_status_idx ON jobs (status, id)",
+        "CREATE INDEX IF NOT EXISTS jobs_next_attempt_idx ON jobs (status, next_attempt_at)",
+        "DROP INDEX IF EXISTS jobs_update_id_idx",
+        "CREATE UNIQUE INDEX IF NOT EXISTS jobs_regular_update_id_idx ON jobs (update_id) WHERE guest_query_id IS NULL",
+        "CREATE UNIQUE INDEX IF NOT EXISTS jobs_guest_query_id_idx ON jobs (guest_query_id) WHERE guest_query_id IS NOT NULL"
+      ]
+
+      Enum.each(indexes, &exec!(conn, &1, []))
+      exec!(conn, "COMMIT", [])
+    rescue
+      error ->
+        exec!(conn, "ROLLBACK", [])
+        reraise error, __STACKTRACE__
+    catch
+      kind, reason ->
+        exec!(conn, "ROLLBACK", [])
+        :erlang.raise(kind, reason, __STACKTRACE__)
+    end
+  end
+
+  defp ensure_job_columns(conn) do
+    {:ok, rows} = query(conn, "PRAGMA table_info(jobs)", [])
+    names = rows |> Enum.map(&Enum.at(&1, 1)) |> MapSet.new()
+
+    unless MapSet.member?(names, "guest_query_id") do
+      exec!(conn, "ALTER TABLE jobs ADD COLUMN guest_query_id TEXT", [])
+    end
+
+    unless MapSet.member?(names, "inline_message_id") do
+      exec!(conn, "ALTER TABLE jobs ADD COLUMN inline_message_id TEXT", [])
+    end
   end
 
   defp count_pending(state) do
@@ -542,8 +592,9 @@ defmodule TranscriptorBot.Store do
   defp get_job_by_id(conn, id) do
     sql = """
     SELECT id, update_id, chat_id, message_id, file_id, file_unique_id, kind, mime_type,
-           file_name, requested_by, duration_ms, delivered_parts, status, attempts, next_attempt_at,
-           created_at, started_at, finished_at, error
+           file_name, requested_by, duration_ms, guest_query_id, inline_message_id,
+           delivered_parts, status, attempts, next_attempt_at, created_at, started_at,
+           finished_at, error
     FROM jobs WHERE id = ?
     """
 
@@ -553,12 +604,31 @@ defmodule TranscriptorBot.Store do
     end
   end
 
+  defp find_duplicate(conn, attrs) do
+    case normalize_guest_query(attrs[:guest_query_id]) do
+      nil -> get_job_by_update_id(conn, attrs[:update_id])
+      guest_query_id -> get_job_by_guest_query_id(conn, guest_query_id)
+    end
+  end
+
   defp get_job_by_update_id(conn, update_id) do
-    case query(conn, "SELECT id FROM jobs WHERE update_id = ?", [update_id]) do
+    case query(conn, "SELECT id FROM jobs WHERE update_id = ? AND guest_query_id IS NULL", [
+           update_id
+         ]) do
       {:ok, [[id]]} -> get_job_by_id(conn, id)
       _ -> nil
     end
   end
+
+  defp get_job_by_guest_query_id(conn, guest_query_id) do
+    case query(conn, "SELECT id FROM jobs WHERE guest_query_id = ?", [guest_query_id]) do
+      {:ok, [[id]]} -> get_job_by_id(conn, id)
+      _ -> nil
+    end
+  end
+
+  defp normalize_guest_query(value) when is_binary(value) and value != "", do: value
+  defp normalize_guest_query(_), do: nil
 
   defp row_to_job([
          id,
@@ -572,6 +642,8 @@ defmodule TranscriptorBot.Store do
          file_name,
          requested_by,
          duration_ms,
+         guest_query_id,
+         inline_message_id,
          delivered_parts,
          status,
          attempts,
@@ -593,6 +665,8 @@ defmodule TranscriptorBot.Store do
       file_name: file_name,
       requested_by: requested_by,
       duration_ms: duration_ms,
+      guest_query_id: guest_query_id,
+      inline_message_id: inline_message_id,
       delivered_parts: delivered_parts,
       status: status,
       attempts: attempts,

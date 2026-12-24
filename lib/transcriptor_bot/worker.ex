@@ -36,6 +36,14 @@ defmodule TranscriptorBot.Worker do
   def notify_final_failure(%Store.Job{} = job, opts) do
     deps = build_deps(opts)
 
+    if guest?(job) do
+      edit_message(deps, job, @failure_message)
+    else
+      send_final_failure(deps, job)
+    end
+  end
+
+  defp send_final_failure(deps, job) do
     case send_message(deps, job, @failure_message) do
       :ok ->
         Telegram.remove_reaction(deps.telegram, job.chat_id, job.message_id)
@@ -88,7 +96,10 @@ defmodule TranscriptorBot.Worker do
   defp finish({:ok, transcript}, job, deps) do
     case deliver(transcript, job, deps) do
       :ok ->
-        Telegram.remove_reaction(deps.telegram, job.chat_id, job.message_id)
+        unless guest?(job) do
+          Telegram.remove_reaction(deps.telegram, job.chat_id, job.message_id)
+        end
+
         :ok
 
       {:error, reason} ->
@@ -101,9 +112,19 @@ defmodule TranscriptorBot.Worker do
       :permanent ->
         Logger.warning("Transcription job #{job.id} failed permanently: #{inspect(reason)}")
 
-        case send_message(deps, job, @failure_message) do
+        result =
+          if guest?(job) do
+            edit_message(deps, job, @failure_message)
+          else
+            send_message(deps, job, @failure_message)
+          end
+
+        case result do
           :ok ->
-            Telegram.remove_reaction(deps.telegram, job.chat_id, job.message_id)
+            unless guest?(job) do
+              Telegram.remove_reaction(deps.telegram, job.chat_id, job.message_id)
+            end
+
             {:error, reason, :permanent}
 
           {:error, :send_failed} ->
@@ -116,9 +137,16 @@ defmodule TranscriptorBot.Worker do
   end
 
   defp deliver(transcript, job, deps) do
-    case Formatting.render(transcript) do
-      :empty -> send_message(deps, job, @empty_message)
-      {:ok, parts} -> send_parts(deps, job, parts)
+    if guest?(job) do
+      case Formatting.render_guest(transcript) do
+        :empty -> edit_message(deps, job, @empty_message)
+        {:ok, html} -> edit_message(deps, job, html)
+      end
+    else
+      case Formatting.render(transcript) do
+        :empty -> send_message(deps, job, @empty_message)
+        {:ok, parts} -> send_parts(deps, job, parts)
+      end
     end
   end
 
@@ -165,6 +193,25 @@ defmodule TranscriptorBot.Worker do
         {:error, :send_failed}
     end
   end
+
+  defp edit_message(deps, job, html) do
+    case Telegram.edit_html(deps.telegram, job.inline_message_id, html) do
+      {:ok, _} ->
+        :ok
+
+      {:error, reason} ->
+        if Telegram.edit_not_modified?(reason) do
+          :ok
+        else
+          Logger.error("Could not edit guest transcription for job #{job.id}: #{inspect(reason)}")
+          {:error, :send_failed}
+        end
+    end
+  end
+
+  defp guest?(%{guest_query_id: id}) when not is_nil(id), do: true
+  defp guest?(%{inline_message_id: id}) when not is_nil(id), do: true
+  defp guest?(_job), do: false
 
   defp classify(:too_large), do: :permanent
   defp classify(:too_long), do: :permanent

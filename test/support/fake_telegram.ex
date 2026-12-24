@@ -13,6 +13,8 @@ defmodule TranscriptorBot.FakeTelegram do
           get_file: {:ok, %{file_path: "voice/file_1.ogg", file_size: 100}},
           download: :ok,
           send_html: {:ok, %{message_id: 1}},
+          answer_guest_query: {:ok, %{inline_message_id: "inline-message-default"}},
+          edit_html: {:ok, true},
           download_body: "audio-bytes"
         }
       end)
@@ -53,6 +55,16 @@ defmodule TranscriptorBot.FakeTelegram do
     Agent.get(agent, & &1.send_html)
   end
 
+  def answer_guest_query(agent, guest_query_id, html) do
+    record(agent, {:answer_guest_query, guest_query_id, html})
+    Agent.get(agent, & &1.answer_guest_query)
+  end
+
+  def edit_html(agent, inline_message_id, html) do
+    record(agent, {:edit_html, inline_message_id, html})
+    Agent.get(agent, & &1.edit_html)
+  end
+
   @impl true
   def react(agent, chat_id, message_id, emoji) do
     record(agent, {:react, chat_id, message_id, emoji})
@@ -76,6 +88,20 @@ defmodule TranscriptorBot.FakeTelegram do
     |> calls()
     |> Enum.filter(&match?({:send_html, _, _, _}, &1))
     |> Enum.map(fn {:send_html, chat_id, html, opts} -> {chat_id, html, opts} end)
+  end
+
+  def answer_guest_queries(client) do
+    client
+    |> calls()
+    |> Enum.filter(&match?({:answer_guest_query, _, _}, &1))
+    |> Enum.map(fn {:answer_guest_query, query_id, html} -> {query_id, html} end)
+  end
+
+  def edits(client) do
+    client
+    |> calls()
+    |> Enum.filter(&match?({:edit_html, _, _}, &1))
+    |> Enum.map(fn {:edit_html, inline_message_id, html} -> {inline_message_id, html} end)
   end
 
   def reactions(client) do

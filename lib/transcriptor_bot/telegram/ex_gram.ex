@@ -9,6 +9,8 @@ defmodule TranscriptorBot.Telegram.ExGram do
   @behaviour TranscriptorBot.Telegram
   require Logger
 
+  alias ExGram.Model.{InputTextMessageContent, InlineQueryResultArticle, SentGuestMessage}
+
   @impl true
   def init(opts) do
     %{
@@ -175,6 +177,44 @@ defmodule TranscriptorBot.Telegram.ExGram do
     )
   end
 
+  def answer_guest_query(state, guest_query_id, html) do
+    result = %InlineQueryResultArticle{
+      type: "article",
+      id: guest_result_id(),
+      title: "Transcripción",
+      input_message_content: %InputTextMessageContent{
+        message_text: html,
+        parse_mode: "HTML"
+      }
+    }
+
+    case ExGram.answer_guest_query(guest_query_id, result, token: state.token) do
+      {:ok, %SentGuestMessage{inline_message_id: id}} when is_binary(id) and id != "" ->
+        {:ok, %{inline_message_id: id}}
+
+      {:ok, _other} ->
+        {:error, %ExGram.Error{message: "answerGuestQuery returned no inline_message_id"}}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  def edit_html(state, inline_message_id, html) do
+    ExGram.edit_message_text(html,
+      inline_message_id: inline_message_id,
+      parse_mode: "HTML",
+      token: state.token
+    )
+    |> normalize_edit_result()
+  end
+
+  defp normalize_edit_result({:error, reason} = error) do
+    if TranscriptorBot.Telegram.edit_not_modified?(reason), do: {:ok, true}, else: error
+  end
+
+  defp normalize_edit_result(result), do: result
+
   @impl true
   def react(state, chat_id, message_id, emoji) do
     {:ok, reaction} =
@@ -219,5 +259,9 @@ defmodule TranscriptorBot.Telegram.ExGram do
   @doc false
   def file_url(%{base_url: base_url, token: token}, file_path) do
     String.trim_trailing(base_url, "/") <> "/file/bot" <> token <> "/" <> file_path
+  end
+
+  defp guest_result_id do
+    "guest-" <> Integer.to_string(System.unique_integer([:positive]))
   end
 end

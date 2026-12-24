@@ -45,6 +45,30 @@ defmodule TranscriptorBot.Telegram do
   def send_html(%__MODULE__{adapter: adapter, state: state}, chat_id, html, opts),
     do: adapter.send_html(state, chat_id, html, opts)
 
+  @spec answer_guest_query(t(), String.t(), String.t()) ::
+          {:ok, %{inline_message_id: String.t()}} | {:error, term()}
+  def answer_guest_query(%__MODULE__{adapter: adapter, state: state}, guest_query_id, html),
+    do: adapter.answer_guest_query(state, guest_query_id, html)
+
+  @spec edit_html(t(), String.t(), String.t()) :: {:ok, term()} | {:error, term()}
+  def edit_html(%__MODULE__{adapter: adapter, state: state}, inline_message_id, html),
+    do: adapter.edit_html(state, inline_message_id, html)
+
+  @doc """
+  Returns true when Telegram rejected an edit because the rendered content was
+  already identical to the current message. Such an edit is an idempotent
+  success rather than a failure.
+  """
+  @spec edit_not_modified?(term()) :: boolean()
+  def edit_not_modified?(%ExGram.Error{code: 400, message: message})
+      when is_binary(message) do
+    message
+    |> String.downcase()
+    |> String.contains?("message is not modified")
+  end
+
+  def edit_not_modified?(_reason), do: false
+
   @spec react(t(), integer(), integer(), String.t()) :: :ok
   def react(%__MODULE__{adapter: adapter, state: state}, chat_id, message_id, emoji) do
     adapter.react(state, chat_id, message_id, emoji)
